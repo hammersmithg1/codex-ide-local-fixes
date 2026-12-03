@@ -13,18 +13,18 @@ import tempfile
 IDENTIFIER = r'[A-Za-z_$][\w$]*'
 HOOK = ('function @hook@(e){let t=@worktrees@(),n=@signal@(@pending@),'
         'r=(0,@react@.useMemo)(()=>e.map(e=>e.conversationId),[e]),'
-        'i=@family@(@ids@,r),a=@feature@(),o=(0,@react@.useRef)(new Map);'
+        'i=@family@(@ids@,r),a=@feature@(),@ref@=(0,@react@.useRef)(new Map);'
         'return(0,@react@.useMemo)(()=>{let r=@reuse@(@merge@({'
         'localConversations:e,pendingWorktrees:t,pendingThreadStarts:n,'
         'threadSortKey:@sort@,isBackgroundSubagentsEnabled:a,'
-        'clientThreadIdsByConversationId:i}),o.current);'
-        'return o.current=new Map(r.map(e=>[e.key,e])),r},[i,a,e,t,n])}')
+        'clientThreadIdsByConversationId:i}),@ref@.current);'
+        'return @ref@.current=new Map(r.map(e=>[e.key,e])),r},[i,a,e,t,n])}')
 
 
-REORDERED_HOOK = (HOOK.replace('i=@family@(@ids@,r),a=@feature@(),o=', 'a=@family@(@ids@,r),o=@feature@(),s=')
+REORDERED_HOOK = (HOOK.replace('i=@family@(@ids@,r),a=@feature@(),@ref@=', 'a=@family@(@ids@,r),o=@feature@(),@ref@=')
                   .replace('isBackgroundSubagentsEnabled:a,', 'isBackgroundSubagentsEnabled:o,')
                   .replace('clientThreadIdsByConversationId:i', 'clientThreadIdsByConversationId:a')
-                  .replace('o.current', 's.current').replace('[i,a,e,t,n]', '[a,o,e,t,n]'))
+                  .replace('[i,a,e,t,n]', '[a,o,e,t,n]'))
 
 
 def template_pattern(template):

@@ -24,6 +24,15 @@ class RecognitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected one'):
             compatibility.one('hook', 'hook hook', 'hook')
 
+    def test_history_hook_accepts_renamed_ref_only_when_used_consistently(self):
+        for shape in (compatibility.HOOK, compatibility.REORDERED_HOOK):
+            with self.subTest(shape=shape):
+                pattern = compatibility.template_pattern(shape)
+                hook = re.sub(r'@([a-z]+)@', r'upstream_\1', shape)
+                self.assertEqual(re.fullmatch(pattern, hook)['ref'], 'upstream_ref')
+                self.assertIsNone(re.fullmatch(
+                    pattern, hook.replace('upstream_ref.current', 'other.current', 1)))
+
 
 @unittest.skipUnless(os.environ.get('CODEX_TEST_EXTENSION_DIR'), 'Requires a local unpatched extension fixture')
 class ActualBundleCompatibilityTests(unittest.TestCase):
