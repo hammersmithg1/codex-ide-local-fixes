@@ -41,6 +41,8 @@ def history(source, context_filename, version=VERSION, profile=None):
             return source
         for old, new in profile['history_changes']:
             source = replace_once(source, old, new)
+        if profile['probe'].get('chunked'):
+            return (ROOT / 'history_filter.js').read_text() + source
         return (f'import{{{profile["root_export"]} as __codexHistoryRoots,'
                 f'{profile["init_export"]} as __codexHistoryRootsInit}}'
                 f'from"./{context_filename}";\n' + (ROOT / 'history_filter.js').read_text() + source)

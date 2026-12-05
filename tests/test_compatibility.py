@@ -46,9 +46,7 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
     def test_future_version_and_renamed_assets_and_symbols_install_and_restore(self):
         profile = compatibility.infer_profile(self.extension)
         assets = self.extension / 'webview/assets'
-        header = next(path for path in assets.glob('header-*.js') if 'header.recentTasks.seeAll' in path.read_text())
         context = assets / profile['context_glob']
-        new_context = assets / 'app-initial-simulated-update.js'
 
         def rename(source, pairs):
             for old, new in pairs:
@@ -57,21 +55,40 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
                 source = re.sub(pattern, new, source)
             return source
 
-        roots, roots_export = profile['context_anchors'][1].split(' as ')
-        initializer, init_export = profile['context_anchors'][2].split(' as ')
-        new_context.write_text(rename(context.read_text(), [
-            (roots, 'FutureWorkspaceRoots'), (initializer, 'FutureWorkspaceInit'),
-            (roots_export, 'futureRootsExport'), (init_export, 'futureInitExport'),
-        ]))
-        context.unlink()
-        symbols = profile['probe']
-        text = rename(header.read_text().replace(context.name, new_context.name), [
-            (symbols['hook'], 'FutureHistoryHook'), (symbols['worktrees'], 'FutureWorktreeHook'),
-            (symbols['react'], 'FutureReact'), (symbols['uniq'], 'FutureUniq'),
-        ])
-        new_header = assets / 'header-simulated-update.js'
-        new_header.write_text(text)
-        header.unlink()
+        if 'chunked_histories' in profile:
+            # Chunk filenames are coupled to the Rspack manifest. Rename the
+            # module and query export within the startup chunk and both hooks.
+            histories = profile['chunked_histories']
+            probe = next(iter(histories.values()))['probe']
+            module, export = probe['root_module'], probe['root_export']
+            context.write_text(rename(context.read_text(), [
+                (module, 'FutureWorkspaceModule'), (export, 'futureRootsExport'),
+            ]))
+            for name, history in histories.items():
+                header = assets / name
+                symbols = history['probe']
+                header.write_text(rename(header.read_text(), [
+                    (symbols['hook'], 'FutureHistoryHook'), (symbols['worktrees'], 'FutureWorktreeHook'),
+                    (symbols['react'], 'FutureReact'), (symbols['uniq'], 'FutureUniq'),
+                ]))
+        else:
+            header = assets / profile['history_glob']
+            new_context = assets / 'app-initial-simulated-update.js'
+            roots, roots_export = profile['context_anchors'][1].split(' as ')
+            initializer, init_export = profile['context_anchors'][2].split(' as ')
+            new_context.write_text(rename(context.read_text(), [
+                (roots, 'FutureWorkspaceRoots'), (initializer, 'FutureWorkspaceInit'),
+                (roots_export, 'futureRootsExport'), (init_export, 'futureInitExport'),
+            ]))
+            context.unlink()
+            symbols = profile['probe']
+            text = rename(header.read_text().replace(context.name, new_context.name), [
+                (symbols['hook'], 'FutureHistoryHook'), (symbols['worktrees'], 'FutureWorktreeHook'),
+                (symbols['react'], 'FutureReact'), (symbols['uniq'], 'FutureUniq'),
+            ])
+            new_header = assets / 'header-simulated-update.js'
+            new_header.write_text(text)
+            header.unlink()
         host = self.extension / 'out/extension.js'
         api, open_sidebar = re.search(r'([\w$]+)\.commands\.registerCommand\("chatgpt.openSidebar",([\w$]+)',
                                       profile['command_anchor']).groups()
@@ -87,6 +104,11 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
         selected, package = install.select_extension(self.extension, allow_compatible=True)
         plan = install.plan_changes(selected, package, allow_compatible=True)
         state = self.root / 'backup'
+        if 'chunked_histories' in profile:
+            expected = {f'webview/assets/{name}' for name in histories}
+            patched = {name for name, data in plan.items() if install.patches.HISTORY_MARKER.encode() in data}
+            self.assertEqual(len(expected), 2)
+            self.assertEqual(patched, expected)
         install.apply(selected, plan, state, package['version'])
         install.restore(selected, state)
         restored = {str(path.relative_to(self.extension)):path.read_bytes() for path in self.extension.rglob('*') if path.is_file()}
@@ -94,12 +116,28 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
 
     def test_changed_history_memo_dependencies_are_rejected(self):
         profile = compatibility.infer_profile(self.extension)
-        header = next(path for path in (self.extension / 'webview/assets').glob('header-*.js')
-                      if 'header.recentTasks.seeAll' in path.read_text())
-        hook = profile['history_changes'][0][0]
+        histories = (profile['chunked_histories'] if 'chunked_histories' in profile
+                     else {profile['history_glob']: profile})
+        name, history = next(iter(histories.items()))
+        header = self.extension / 'webview/assets' / name
+        hook = history['history_changes'][0][0]
         self.assertTrue(hook.endswith(',t,n])}'))
         header.write_text(header.read_text().replace(hook, hook.removesuffix(',t,n])}') + ',t])}', 1))
         with self.assertRaisesRegex(ValueError, 'expected one local history hook, found 0'):
+            compatibility.infer_profile(self.extension)
+
+    def test_chunked_workspace_query_requires_the_local_host(self):
+        profile = compatibility.infer_profile(self.extension)
+        if 'chunked_histories' not in profile:
+            self.skipTest('Requires the Rspack extension layout')
+        path = self.extension / 'webview/assets' / profile['context_glob']
+        source = path.read_text()
+        query = compatibility.one(compatibility.template_pattern(compatibility.CHUNK_ROOT_QUERY),
+                                  source, 'workspace query')
+        export = query['local'] + ':()=>"local"'
+        self.assertEqual(source.count(export), 1)
+        path.write_text(source.replace(export, query['local'] + ':()=>"remote"', 1))
+        with self.assertRaisesRegex(ValueError, 'workspace query must use the local host'):
             compatibility.infer_profile(self.extension)
 
     def test_changed_watchdog_behavior_is_rejected_without_writes(self):

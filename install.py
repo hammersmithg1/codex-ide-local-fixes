@@ -64,7 +64,7 @@ def syntax_check(plan):
         for index, (name, data) in enumerate(plan.items()):
             if not name.endswith('.js'):
                 continue
-            suffix = '.mjs' if name.startswith('webview/assets/header-') else '.cjs'
+            suffix = '.mjs' if name.startswith('webview/assets/') and name != 'webview/assets/codex-local-bootstrap.js' else '.cjs'
             path = Path(temp) / (str(index) + suffix)
             path.write_bytes(data)
             subprocess.run([node, '--check', str(path)], check=True, capture_output=True)
@@ -78,22 +78,27 @@ def plan_changes(extension, package, allow_compatible=False):
     else:
         profile = patches.PROFILES[version]
     assets = extension / 'webview/assets'
-    headers = [path for path in assets.glob('header-*.js')
-               if 'header.recentTasks.seeAll' in path.read_text(encoding='utf-8')]
+    if 'chunked_histories' in profile:
+        histories = profile['chunked_histories']
+    else:
+        histories = {path.name: profile for path in assets.glob('header-*.js')
+                     if 'header.recentTasks.seeAll' in path.read_text(encoding='utf-8')}
+        if len(histories) != 1:
+            raise ValueError('Expected exactly one history module')
     contexts = list(assets.glob(profile['context_glob']))
-    if len(headers) != 1 or len(contexts) != 1:
-        raise ValueError('Expected exactly one history module and one workspace-context module')
+    if len(contexts) != 1:
+        raise ValueError('Expected exactly one workspace-context module')
     context = contexts[0].read_text(encoding='utf-8')
     if any(anchor not in context for anchor in profile['context_anchors']):
         raise ValueError('Unsupported workspace-context exports')
-    header = headers[0]
     new_package = json.loads(json.dumps(package))
     commands = new_package['contributes']['commands']
     if not any(command['command'] == patches.COMMAND for command in commands):
         commands.append({'command': patches.COMMAND, 'title': 'Reload Codex UI (Local Fix)', 'category': 'Codex'})
     plan = {
-        str(header.relative_to(extension)).replace(os.sep, '/'):
-            patches.history(header.read_text(encoding='utf-8'), contexts[0].name, version, profile).encode(),
+        **{f'webview/assets/{name}': patches.history(
+            (assets / name).read_text(encoding='utf-8'), contexts[0].name, version, history_profile).encode()
+           for name, history_profile in histories.items()},
         'out/extension.js': patches.recovery((extension / 'out/extension.js').read_text(encoding='utf-8'), version, profile).encode(),
         'webview/index.html': patches.bootstrap_html((extension / 'webview/index.html').read_text(encoding='utf-8')).encode(),
         'webview/assets/codex-local-bootstrap.js': (patches.ROOT / 'bootstrap.js').read_bytes(),

@@ -54,8 +54,7 @@ def export_name(source, internal):
                exports, 'export for ' + internal).group(1)
 
 
-def infer_profile(extension):
-    assets = extension / 'webview/assets'
+def infer_flat_history(assets):
     headers = [path for path in assets.glob('header-*.js')
                if 'header.recentTasks.seeAll' in path.read_text(encoding='utf-8')]
     if len(headers) != 1:
@@ -118,6 +117,145 @@ def infer_profile(extension):
                       + r'\(\(\(\)=>\{' + re.escape(symbols['uniq']) + r'=', header, 'history initializer')
     init_anchor = initializer.group(0)
 
+    return {
+        'inferred': True, 'context_glob': context_path.name,
+        'context_anchors': (query.group(0), query['root'] + ' as ' + root_export,
+                            initializers[-1]['init'] + ' as ' + init_export),
+        'history_changes': [(original_hook, patched_hook),
+                            (init_anchor, init_anchor.replace('()=>{', '()=>{__codexHistoryRootsInit();', 1))],
+        'root_export': root_export, 'init_export': init_export,
+        'history_glob': headers[0].name,
+        'probe': symbols,
+    }
+
+
+# Rspack inlines the merge and identity reuse in each copy of the history hook.
+CHUNK_HOOK = (
+    'function @hook@(e){let @trees@=(0,@signal@.Ul)(@worktrees@.H3),'
+    '@starts@=(0,@signal@.Ul)(@pending@.j),'
+    '@idslist@=(0,@react@.useMemo)(()=>e.map(e=>e.conversationId),[e]),'
+    '@bindings@=(0,@signal@._U)(@ids@.iS,@idslist@),@ref@=(0,@react@.useRef)(new Map);'
+    'return(0,@react@.useMemo)(()=>{var @merged@,@previous@;let @result@=(@merged@='
+    'function({localConversations:e,pendingWorktrees:t,pendingThreadStarts:n,'
+    'threadSortKey:@sortarg@,clientThreadIdsByConversationId:@bindingsarg@}){'
+    'let @local@=e.filter(@predicate@).map(e=>{let t="updated_at"===@sortarg@?'
+    'e.recencyAt??e.updatedAt:e.createdAt;Number.isFinite(t)||@logger@.v.error('
+    '"local conversation has invalid createdAt or updatedAt");'
+    'let n=Number.isFinite(t)?t:Number.isFinite(e.createdAt)?e.createdAt:0;'
+    'return{kind:"local",key:(0,@key@.z3)(@bindingsarg@.get(e.conversationId)??e.conversationId),at:n,conversation:e}}),'
+    '@worktreeitems@=t.flatMap(e=>null==e.clientThreadId?[]:[{kind:"local",'
+    'key:(0,@key@.z3)(e.clientThreadId),at:e.createdAt,conversation:null,pendingWorktree:e}]),'
+    '@startitems@=n.map(e=>({kind:"local",key:(0,@key@.z3)(e.clientThreadId),'
+    'at:e.task.createdAt,conversation:null,pendingThreadStart:e}));'
+    'return @uniq@()([...@startitems@,...@local@,...@worktreeitems@],"key").sort((e,t)=>t.at-e.at)}'
+    '({localConversations:e,pendingWorktrees:@trees@??[],pendingThreadStarts:@starts@,'
+    'threadSortKey:@sort@.s,clientThreadIdsByConversationId:@bindings@}),'
+    '@previous@=@ref@.current,@merged@.map(e=>{let t=@previous@.get(e.key);'
+    'return null==t||t.at!==e.at?e:"local"===e.kind?"local"===t.kind&&'
+    't.conversation===e.conversation&&t.pendingThreadStart===e.pendingThreadStart&&'
+    't.pendingWorktree===e.pendingWorktree?t:e:void 0}));'
+    'return @ref@.current=new Map(@result@.map(e=>[e.key,e])),@result@},'
+    '[@bindings@,e,@trees@,@starts@])}')
+
+CHUNK_ROOT_QUERY = (
+    '@root@=(0,@signals@.RD)(@scope@.u,()=>({queryKey:(0,@reader@.@key@)({hostId:@host@.@local@}),'
+    'queryFn:({signal:e})=>(0,@reader@.@read@)({hostId:@host@.@local@},e),'
+    'placeholderData:@placeholder@.rX,staleTime:@time@.D.INFINITE}))')
+
+CHUNK_FACTORY = re.compile(r'(?:__webpack_modules__=\{|\},)(' + IDENTIFIER
+                           + r')\(e,t,(' + IDENTIFIER + r')\)\{')
+
+
+def chunk_factory(source, offset):
+    factories = list(CHUNK_FACTORY.finditer(source, 0, offset))
+    if not factories:
+        raise ValueError('Compatibility check: missing Rspack module factory')
+    return factories[-1]
+
+
+def infer_chunked_history(assets):
+    candidates = {}
+    contexts = []
+    bootstraps = []
+    for path in assets.rglob('*.js'):
+        source = path.read_text(encoding='utf-8')
+        if not source.startswith('export const __rspack_esm_ids='):
+            continue
+        if 'id:"header.recentTasks.seeAll"' in source:
+            candidates[path] = source
+        if '["vscode","workspace-root-options"]' in source and '?.workspaceRoots' in source:
+            contexts.append((path, source))
+        if 'let{initializeApp:e}=await Promise.all([' in source:
+            bootstraps.append(source)
+    if len(contexts) != 1 or len(candidates) != 2:
+        raise ValueError('Compatibility check: unexpected Rspack history or workspace modules')
+    context_path, context = contexts[0]
+    query = one(template_pattern(CHUNK_ROOT_QUERY), context, 'fixed-host workspace query')
+    factory = chunk_factory(context, query.start())
+    exports = context[factory.end():query.start()]
+    export = one(r'(?P<export>' + IDENTIFIER + r'):\(\)=>'
+                 + re.escape(query['root']) + r'(?=[,}])', exports, 'workspace query export')
+    host = one(r'(?<![\w$])' + re.escape(query['host']) + '=' + re.escape(factory[2])
+               + r'\("(?P<module>' + IDENTIFIER + r')"\)', exports, 'workspace host import')
+    local_factory = one(r'(?<![\w$])' + re.escape(host['module']) + r'\(e,t,n\)\{',
+                        context, 'workspace host module')
+    next_factory = CHUNK_FACTORY.search(context, local_factory.end())
+    if not next_factory or query['local'] + ':()=>"local"' not in context[local_factory.end():next_factory.start()]:
+        raise ValueError('Compatibility check: workspace query must use the local host')
+    reader = one(r'(?<![\w$])' + re.escape(query['reader']) + '=' + re.escape(factory[2])
+                 + r'\("(?P<module>' + IDENTIFIER + r')"\)', exports, 'workspace reader import')
+    reader_factory = one(r'(?<![\w$])' + re.escape(reader['module']) + r'\(e,t,n\)\{',
+                         context, 'workspace reader module')
+    reader_end = CHUNK_FACTORY.search(context, reader_factory.end())
+    reader_source = context[reader_factory.end():reader_end.start()] if reader_end else ''
+    if (query['key'] + ':function(e){return null==e?["vscode","workspace-root-options"]' not in reader_source
+            or query['read'] + ':async function(e,t){t?.throwIfAborted();' not in reader_source
+            or '?.workspaceRoots' not in reader_source):
+        raise ValueError('Compatibility check: unexpected workspace query reader')
+    chunk = one(r'^export const __rspack_esm_ids=\[(\d+)\];', context, 'workspace chunk ID')[1]
+    startup = one(r'let\{initializeApp:e\}=await Promise\.all\(\[([^\[\]]+)\]\)',
+                  '\n'.join(bootstraps), 'Rspack app startup dependencies')[1]
+    if not re.search(r'\.e\(' + chunk + r'\)(?=,|$)', startup):
+        raise ValueError('Compatibility check: workspace module is absent from app startup')
+
+    histories = {}
+    for path, source in candidates.items():
+        hook = one(template_pattern(CHUNK_HOOK), source, 'local history hook')
+        module = chunk_factory(source, hook.start())
+        boundary = CHUNK_FACTORY.search(source, hook.end())
+        consumers = source[hook.end():boundary.start()] if boundary else source[hook.end():]
+        one(r'(?:^|,)\{localConversations:(?P<items>' + IDENTIFIER + r'),onClose:'
+            + IDENTIFIER + r',autoFocusSearch:' + IDENTIFIER + r'\}=e,'
+            + r'[^;]+?=' + re.escape(hook['hook']) + r'\((?P=items)\),',
+            consumers, 'history search consumer')
+        original = hook[0]
+        roots = f'{module[2]}("{factory[1]}").{export["export"]}'
+        patched = original.replace(
+            '{let ', f'{{let __historyRoots=(0,{hook["signal"]}.Ul)(__codexReadHistoryRoots()).data?.roots;let ', 1)
+        merge_end = f'clientThreadIdsByConversationId:{hook["bindings"]}}}),'
+        patched = patched.replace(
+            f'{hook["merged"]}=function(', f'{hook["merged"]}=__codexHistoryFilter(function(', 1)
+        patched = patched.replace(merge_end, merge_end[:-1] + ',__historyRoots,true),', 1)
+        patched = patched[:-3] + ',__historyRoots])}'
+        histories[path.relative_to(assets).as_posix()] = {
+            'inferred': True,
+            'history_changes': [(original, f'function __codexReadHistoryRoots(){{return {roots}}}' + patched)],
+            'probe': {**hook.groupdict(), 'chunked': True, 'loader': module[2],
+                      'root_module': factory[1], 'root_export': export['export'],
+                      'hook_length': len(patched)},
+        }
+    return {'inferred': True, 'chunked_histories': histories,
+            'context_glob': context_path.relative_to(assets).as_posix(),
+            'context_anchors': (query[0], export[0], host[0])}
+
+
+def infer_profile(extension):
+    assets = extension / 'webview/assets'
+    if any(assets.glob('header-*.js')):
+        profile = infer_flat_history(assets)
+    else:
+        profile = infer_chunked_history(assets)
+
     host_source = (extension / 'out/extension.js').read_text(encoding='utf-8')
     initializer_method = one(r'async initializeWebview\((?P<webview>[et]),r,n,o\)\{',
                              host_source, 'webview initializer')
@@ -149,18 +287,12 @@ def infer_profile(extension):
                    + IDENTIFIER + r')\.triggerNewChatViaWebview\(\)\}', host_source, 'provider instance').group(1)
 
     return {
-        'inferred': True, 'context_glob': context_path.name,
-        'context_anchors': (query.group(0), query['root'] + ' as ' + root_export,
-                            initializers[-1]['init'] + ' as ' + init_export),
-        'history_changes': [(original_hook, patched_hook),
-                            (init_anchor, init_anchor.replace('()=>{', '()=>{__codexHistoryRootsInit();', 1))],
-        'root_export': root_export, 'init_export': init_export,
+        **profile,
         'watchdog': watchdog['class'], 'message': message, 'vscode': vscode,
         'read_content': reader, 'webview': webview,
         'command_anchor': command.group(0),
         'command_code': (f'{command["list"]}.push({command["api"]}.commands.registerCommand("chatgpt.localReloadUI",'
                          f'async()=>{{await {command["open"]}();await {provider}.localReloadUI()}})),') ,
-        'probe': {**symbols, 'functions_end': 'var '},
     }
 
 
@@ -170,14 +302,19 @@ def verify_plan(plan, profile, root):
     import shutil
     with tempfile.TemporaryDirectory(prefix='codex-compatible-') as temp:
         temp = Path(temp)
-        header = next(data for name, data in plan.items() if '/header-' in name)
-        (temp / 'header.mjs').write_bytes(header)
-        (temp / 'extension.js').write_bytes(plan['out/extension.js'])
-        (temp / 'probe.json').write_text(json.dumps(profile['probe']))
+        histories = (profile['chunked_histories'] if 'chunked_histories' in profile
+                     else {profile['history_glob']: profile})
         env = {**os.environ, 'CODEX_TEST_EXTENSION_PREVIEW': str(temp / 'extension.js')}
-        commands = [[shutil.which('node') or 'node', str(root / 'verify_compatibility.cjs'),
-                     str(temp / 'header.mjs'), str(temp / 'probe.json')],
-                    [shutil.which('node') or 'node', str(root / 'tests/host_integration.cjs')]]
+        node = shutil.which('node') or 'node'
+        commands = []
+        for index, (name, history) in enumerate(histories.items()):
+            bundle = temp / f'history-{index}.mjs'
+            probe = temp / f'probe-{index}.json'
+            bundle.write_bytes(plan['webview/assets/' + name])
+            probe.write_text(json.dumps(history['probe']))
+            commands.append([node, str(root / 'verify_compatibility.cjs'), str(bundle), str(probe)])
+        (temp / 'extension.js').write_bytes(plan['out/extension.js'])
+        commands.append([node, str(root / 'tests/host_integration.cjs')])
         for command in commands:
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
             if result.returncode:
