@@ -257,13 +257,26 @@ def infer_profile(extension):
         profile = infer_chunked_history(assets)
 
     host_source = (extension / 'out/extension.js').read_text(encoding='utf-8')
-    initializer_method = one(r'async initializeWebview\((?P<webview>[et]),r,n,o\)\{',
+    initializer_method = one(r'async initializeWebview\((?:(?P<webview>[et]),r,n,o|(?P<view>t))\)\{',
                              host_source, 'webview initializer')
-    webview = initializer_method['webview']
+    view = initializer_method['view']
+    webview = 'r' if view else initializer_method['webview']
     init_start = initializer_method.start()
-    init_end = host_source.index('onPanelReady(' + webview + '){', init_start)
+    init_end = host_source.index('onPanelReady(' + (view or webview) + '){', init_start)
     init = host_source[init_start:init_end]
-    vscode = one(r'let i=(' + IDENTIFIER + r')\.Uri\.joinPath\(this.extensionUri,"webview"\)', init, 'VS Code API alias').group(1)
+    setup = (r'let\{webview:r,onDidDispose:n\}=t,o="onDidChangeVisibility"in t,i='
+             if view else r'let i=')
+    vscode = one(setup + r'(' + IDENTIFIER + r')\.Uri\.joinPath\(this.extensionUri,"webview"\)', init, 'webview setup').group(1)
+    coordination = f'{view},s' if view else f'{webview},n,s'
+    one(re.escape(f'this.registerClientCoordinationForWebview({coordination})'),
+        init, 'client coordination registration')
+    if view:
+        one(r'registerClientCoordinationForWebview\(t,r\)\{let\{webview:n,onDidDispose:o\}=t;',
+            host_source, 'view-based client coordination')
+        one(r'getFocusedChat\(t\)\{if\(t&&this\.sidebarView\?\.webview===t\)return\{kind:"sidebar"\};'
+            r'for\(let\[r,\{isChat:n\}\]of this\.editorPanels\)\{let o=this\.getWebviewForPanel\(r\);'
+            r'if\(n&&o&&\(t\?o===t:r\.active\)\)return\{kind:"panel",panel:r\}\}\}',
+            host_source, 'focused editor chat lookup')
     watchdog = one(r'let s=new (?P<class>' + IDENTIFIER + r')\((?P<message>' + IDENTIFIER
                    + r')=>\{this.logger.error\("Webview renderer did not become ready"', init, 'watchdog creation')
     message = one(webview + r'\.onDidReceiveMessage\((' + IDENTIFIER + r')=>\{if\(s.markMessageReceived\(\),', init, 'webview message handler').group(1)
@@ -290,6 +303,7 @@ def infer_profile(extension):
         **profile,
         'watchdog': watchdog['class'], 'message': message, 'vscode': vscode,
         'read_content': reader, 'webview': webview,
+        'initializer': initializer_method[0], 'view': view,
         'command_anchor': command.group(0),
         'command_code': (f'{command["list"]}.push({command["api"]}.commands.registerCommand("chatgpt.localReloadUI",'
                          f'async()=>{{await {command["open"]}();await {provider}.localReloadUI()}})),') ,
