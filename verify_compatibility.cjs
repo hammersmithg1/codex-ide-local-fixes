@@ -46,23 +46,29 @@ if (names.chunked) {
     assert.equal(module, names.root_module);
     return {[names.root_export]: context.__codexHistoryRoots};
   };
-  context[names.worktrees] = {H3: {}};
+  const direct = Boolean(names.compare);
+  const trees = {}, ids = {};
+  context[names.worktrees] = {[direct ? 'H' : 'H3']: trees};
   context[names.pending] = {j: {}};
-  context[names.ids] = {iS: {}};
+  context[names.ids] = {[direct ? 'y' : 'iS']: ids};
   context[names.signal] = {
-    Ul: signal => {
-      if (signal === context[names.worktrees].H3) return worktrees;
+    [direct ? 'y' : 'Ul']: signal => {
+      if (signal === trees) return worktrees;
       if (signal === context[names.pending].j) return starts;
       assert.equal(signal, context.__codexHistoryRoots);
       return rootsResult();
     },
-    _U: signal => {
-      assert.equal(signal, context[names.ids].iS);
+    [direct ? '_' : '_U']: signal => {
+      assert.equal(signal, ids);
       return bindings;
     },
   };
   context[names.sort] = {s: 'updated_at'};
-  context[names.key] = {z3: id => id};
+  context[names.key] = {[direct ? 'z' : 'z3']: id => id};
+  if (direct) {
+    context[names.compare] = {m: (previous, next, fields) =>
+      fields.every(field => previous[field] === next[field])};
+  }
   context[names.logger] = {v: log};
   context[names.uniq] = () => uniq;
 } else {

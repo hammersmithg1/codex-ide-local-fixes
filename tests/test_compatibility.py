@@ -24,6 +24,22 @@ class RecognitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected one'):
             compatibility.one('hook', 'hook hook', 'hook')
 
+    def test_direct_query_requires_matching_hosts_and_unique_shape(self):
+        shapes = (compatibility.CHUNK_ROOT_QUERY, compatibility.DIRECT_ROOT_QUERY)
+        old, direct = [shape.replace('@', '') for shape in shapes]
+        self.assertEqual(compatibility.one_template(shapes, direct, 'query')['host'], 'host')
+        with self.assertRaisesRegex(ValueError, 'found 0'):
+            compatibility.one_template(shapes, direct.replace('host.local', 'other.local', 1), 'query')
+        with self.assertRaisesRegex(ValueError, 'found 2'):
+            compatibility.one_template(shapes, old + ',' + direct, 'query')
+
+    def test_direct_history_reuse_requires_all_pending_fields(self):
+        shape = compatibility.DIRECT_CHUNK_HOOK
+        hook = shape.replace('@', '')
+        pattern = compatibility.template_pattern(shape)
+        self.assertIsNotNone(re.fullmatch(pattern, hook))
+        self.assertIsNone(re.fullmatch(pattern, hook.replace(',"pendingWorktree"', '')))
+
     def test_history_hook_accepts_renamed_ref_only_when_used_consistently(self):
         for shape in (compatibility.HOOK, compatibility.REORDERED_HOOK):
             with self.subTest(shape=shape):
@@ -52,6 +68,9 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
             for old, new in pairs:
                 # A minified name can also appear in a Unicode regex property escape.
                 pattern = r'(?<!\\p\{)(?<!\\P\{)(?<![\w$])' + re.escape(old) + r'(?![\w$])'
+                # A standalone $ can also introduce a template interpolation.
+                if old == '$':
+                    pattern += r'(?!\{)'
                 source = re.sub(pattern, new, source)
             return source
 
@@ -132,8 +151,8 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
             self.skipTest('Requires the Rspack extension layout')
         path = self.extension / 'webview/assets' / profile['context_glob']
         source = path.read_text()
-        query = compatibility.one(compatibility.template_pattern(compatibility.CHUNK_ROOT_QUERY),
-                                  source, 'workspace query')
+        query = compatibility.one_template(
+            (compatibility.CHUNK_ROOT_QUERY, compatibility.DIRECT_ROOT_QUERY), source, 'workspace query')
         export = query['local'] + ':()=>"local"'
         self.assertEqual(source.count(export), 1)
         path.write_text(source.replace(export, query['local'] + ':()=>"remote"', 1))

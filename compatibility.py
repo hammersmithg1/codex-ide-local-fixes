@@ -48,6 +48,13 @@ def one(pattern, source, description):
     return matches[0]
 
 
+def one_template(shapes, source, description):
+    matches = [match for shape in shapes for match in re.finditer(template_pattern(shape), source)]
+    if len(matches) != 1:
+        raise ValueError(f'Compatibility check: expected one {description}, found {len(matches)}')
+    return matches[0]
+
+
 def export_name(source, internal):
     exports = source[source.rfind('export{'):]
     return one(r'(?<![\w$])' + re.escape(internal) + r' as (' + IDENTIFIER + r')(?=[,}])',
@@ -60,11 +67,7 @@ def infer_flat_history(assets):
     if len(headers) != 1:
         raise ValueError('Compatibility check: history module is ambiguous')
     header = headers[0].read_text(encoding='utf-8')
-    hooks = [match for shape in (HOOK, REORDERED_HOOK)
-             for match in re.finditer(template_pattern(shape), header)]
-    if len(hooks) != 1:
-        raise ValueError(f'Compatibility check: expected one local history hook, found {len(hooks)}')
-    hook = hooks[0]
+    hook = one_template((HOOK, REORDERED_HOOK), header, 'local history hook')
     symbols = hook.groupdict()
     merge_start = header.index('function ' + symbols['merge'] + '(')
     reuse_start = header.index('function ' + symbols['reuse'] + '(', merge_start)
@@ -162,6 +165,22 @@ CHUNK_ROOT_QUERY = (
     'queryFn:({signal:e})=>(0,@reader@.@read@)({hostId:@host@.@local@},e),'
     'placeholderData:@placeholder@.rX,staleTime:@time@.D.INFINITE}))')
 
+# Newer Rspack output uses direct calls and a shared field comparator.
+DIRECT_CHUNK_HOOK = (
+    CHUNK_HOOK.replace('(0,@signal@.Ul)(@worktrees@.H3)', '@signal@.y(@worktrees@.H)')
+    .replace('(0,@signal@.Ul)', '@signal@.y')
+    .replace('(0,@signal@._U)(@ids@.iS,', '@signal@._(@ids@.y,')
+    .replace('(0,@key@.z3)', '@key@.z')
+    .replace('t.conversation===e.conversation&&t.pendingThreadStart===e.pendingThreadStart&&'
+             't.pendingWorktree===e.pendingWorktree',
+             '@compare@.m(t,e,["conversation","pendingThreadStart","pendingWorktree"])'))
+
+DIRECT_ROOT_QUERY = (
+    '@root@=@signals@.B(@scope@.u,()=>({queryKey:@reader@.@key@({hostId:@host@.@local@}),'
+    'queryFn:({signal:e})=>@reader@.@read@({hostId:@host@.@local@},e),'
+    'placeholderData:@placeholder@.r,staleTime:@time@.D.INFINITE}))')
+
+
 CHUNK_FACTORY = re.compile(r'(?:__webpack_modules__=\{|\},)(' + IDENTIFIER
                            + r')\(e,t,(' + IDENTIFIER + r')\)\{')
 
@@ -190,7 +209,7 @@ def infer_chunked_history(assets):
     if len(contexts) != 1 or len(candidates) != 2:
         raise ValueError('Compatibility check: unexpected Rspack history or workspace modules')
     context_path, context = contexts[0]
-    query = one(template_pattern(CHUNK_ROOT_QUERY), context, 'fixed-host workspace query')
+    query = one_template((CHUNK_ROOT_QUERY, DIRECT_ROOT_QUERY), context, 'fixed-host workspace query')
     factory = chunk_factory(context, query.start())
     exports = context[factory.end():query.start()]
     export = one(r'(?P<export>' + IDENTIFIER + r'):\(\)=>'
@@ -220,8 +239,15 @@ def infer_chunked_history(assets):
 
     histories = {}
     for path, source in candidates.items():
-        hook = one(template_pattern(CHUNK_HOOK), source, 'local history hook')
+        hook = one_template((CHUNK_HOOK, DIRECT_CHUNK_HOOK), source, 'local history hook')
         module = chunk_factory(source, hook.start())
+        if 'compare' in hook.groupdict():
+            comparator = one(r'(?<![\w$])' + re.escape(hook['compare'] + '=' + module[2])
+                             + r'\("(' + IDENTIFIER + r')"\)', source[module.end():hook.start()],
+                             'history comparator import')[1]
+            one(r'(?<![\w$])' + re.escape(comparator + '(e,t,n){n.d(t,{},{V:function(e,t,n){return n.every(n=>e?.[n]===t?.[n])},'
+                          'm:function(e,t,n){return n.every(n=>e[n]===t[n])}})}'),
+                context, 'history field comparator')
         boundary = CHUNK_FACTORY.search(source, hook.end())
         consumers = source[hook.end():boundary.start()] if boundary else source[hook.end():]
         one(r'(?:^|,)\{localConversations:(?P<items>' + IDENTIFIER + r'),onClose:'
@@ -230,8 +256,9 @@ def infer_chunked_history(assets):
             consumers, 'history search consumer')
         original = hook[0]
         roots = f'{module[2]}("{factory[1]}").{export["export"]}'
+        signal = hook['signal'] + '.y' if 'compare' in hook.groupdict() else f'(0,{hook["signal"]}.Ul)'
         patched = original.replace(
-            '{let ', f'{{let __historyRoots=(0,{hook["signal"]}.Ul)(__codexReadHistoryRoots()).data?.roots;let ', 1)
+            '{let ', f'{{let __historyRoots={signal}(__codexReadHistoryRoots()).data?.roots;let ', 1)
         merge_end = f'clientThreadIdsByConversationId:{hook["bindings"]}}}),'
         patched = patched.replace(
             f'{hook["merged"]}=function(', f'{hook["merged"]}=__codexHistoryFilter(function(', 1)
