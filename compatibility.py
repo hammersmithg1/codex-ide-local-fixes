@@ -180,6 +180,12 @@ DIRECT_ROOT_QUERY = (
     'queryFn:({signal:e})=>@reader@.@read@({hostId:@host@.@local@},e),'
     'placeholderData:@placeholder@.r,staleTime:@time@.D.INFINITE}))')
 
+CHUNK_ROOT_QUERIES = (
+    CHUNK_ROOT_QUERY,
+    DIRECT_ROOT_QUERY,
+    DIRECT_ROOT_QUERY.replace('staleTime:', 'refetchOnMount:!0,staleTime:'),
+)
+
 
 CHUNK_FACTORY = re.compile(r'(?:__webpack_modules__=\{|\},)(' + IDENTIFIER
                            + r')\(e,t,(' + IDENTIFIER + r')\)\{')
@@ -209,7 +215,7 @@ def infer_chunked_history(assets):
     if len(contexts) != 1 or len(candidates) != 2:
         raise ValueError('Compatibility check: unexpected Rspack history or workspace modules')
     context_path, context = contexts[0]
-    query = one_template((CHUNK_ROOT_QUERY, DIRECT_ROOT_QUERY), context, 'fixed-host workspace query')
+    query = one_template(CHUNK_ROOT_QUERIES, context, 'fixed-host workspace query')
     factory = chunk_factory(context, query.start())
     exports = context[factory.end():query.start()]
     export = one(r'(?P<export>' + IDENTIFIER + r'):\(\)=>'

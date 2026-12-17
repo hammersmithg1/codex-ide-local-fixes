@@ -33,6 +33,17 @@ class RecognitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'found 2'):
             compatibility.one_template(shapes, old + ',' + direct, 'query')
 
+    def test_workspace_query_with_refetch_on_mount(self):
+        shapes = compatibility.CHUNK_ROOT_QUERIES
+        direct = compatibility.DIRECT_ROOT_QUERY.replace('@', '')
+        query = direct.replace('staleTime:', 'refetchOnMount:!0,staleTime:')
+        self.assertEqual(compatibility.one_template(shapes, query, 'query')['root'], 'root')
+        for invalid in (query.replace('!0', '!1'), query.replace('host.local', 'other.local', 1)):
+            with self.assertRaisesRegex(ValueError, 'found 0'):
+                compatibility.one_template(shapes, invalid, 'query')
+        with self.assertRaisesRegex(ValueError, 'found 2'):
+            compatibility.one_template(shapes, direct + ',' + query, 'query')
+
     def test_direct_history_reuse_requires_all_pending_fields(self):
         shape = compatibility.DIRECT_CHUNK_HOOK
         hook = shape.replace('@', '')
@@ -152,7 +163,7 @@ class ActualBundleCompatibilityTests(unittest.TestCase):
         path = self.extension / 'webview/assets' / profile['context_glob']
         source = path.read_text()
         query = compatibility.one_template(
-            (compatibility.CHUNK_ROOT_QUERY, compatibility.DIRECT_ROOT_QUERY), source, 'workspace query')
+            compatibility.CHUNK_ROOT_QUERIES, source, 'workspace query')
         export = query['local'] + ':()=>"local"'
         self.assertEqual(source.count(export), 1)
         path.write_text(source.replace(export, query['local'] + ':()=>"remote"', 1))
